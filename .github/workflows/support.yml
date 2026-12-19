@@ -1,0 +1,55 @@
+# Adds a donation to `collected` in support.json on the reciter-photos-v1
+# release, which the Athar app reads. Started from athar-web/support-admin.html
+# or from the Actions tab. A new month (Cairo time) starts from zero.
+name: Support amount
+run-name: support ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      amount:
+        description: Pounds to add (negative to correct a mistake, 0 changes nothing)
+        required: true
+        type: string
+      request_id:
+        description: Set by the web page; leave empty
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: support-json
+  cancel-in-progress: false
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: reciter-photos-v1
+      AMOUNT: ${{ inputs.amount }}
+    steps:
+      - name: Add the amount
+        run: |
+          set -euo pipefail
+          [[ "$AMOUNT" =~ ^(0|-?[1-9][0-9]{0,5})$ ]] || { echo "::error::Not a whole amount"; exit 1; }
+          gh release download "$TAG" -p support.json
+          month=$(TZ=Africa/Cairo date +%Y-%m)
+          jq --arg m "$month" --argjson a "$AMOUNT" '
+            (if .month == $m then .collected else 0 end) as $before
+            | .month = $m
+            | .collected = ([$before + $a, 0] | max)
+          ' support.json > new.json
+          mv new.json support.json
+          # The page reads the total from the label: browsers may not read the file itself.
+          label=$(jq -r '"\(.collected)/\(.goal) \(.month)"' support.json)
+          for try in 1 2 3; do
+            gh release upload "$TAG" "support.json#$label" --clobber && break
+            [ "$try" = 3 ] && exit 1
+            sleep 3
+          done
+          echo "$label" >> "$GITHUB_STEP_SUMMARY"
